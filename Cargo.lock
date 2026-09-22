@@ -1732,7 +1732,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2596,6 +2596,7 @@ dependencies = [
  "datafusion-physical-expr-adapter 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
  "datafusion-physical-plan 55.1.0",
+ "datafusion-proto-models",
  "datafusion-session 55.1.0",
  "flate2",
  "futures",
@@ -2653,6 +2654,7 @@ dependencies = [
  "datafusion-expr 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
  "datafusion-physical-plan 55.1.0",
+ "datafusion-proto-models",
  "datafusion-session 55.1.0",
  "futures",
  "itertools 0.15.0",
@@ -2718,6 +2720,7 @@ dependencies = [
  "datafusion-expr 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
  "datafusion-physical-plan 55.1.0",
+ "datafusion-proto-models",
  "datafusion-session 55.1.0",
  "futures",
  "object_store",
@@ -2764,6 +2767,7 @@ dependencies = [
  "datafusion-expr 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
  "datafusion-physical-plan 55.1.0",
+ "datafusion-proto-models",
  "datafusion-session 55.1.0",
  "futures",
  "object_store",
@@ -2901,6 +2905,8 @@ dependencies = [
  "datafusion-functions-aggregate-common 55.1.0",
  "datafusion-functions-window-common 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
+ "datafusion-proto-common",
+ "datafusion-proto-models",
  "indexmap 2.14.2",
  "itertools 0.15.0",
  "recursive",
@@ -3293,6 +3299,7 @@ dependencies = [
  "datafusion-expr-common 55.1.0",
  "datafusion-functions-aggregate-common 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
+ "datafusion-proto-models",
  "half",
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
@@ -3360,6 +3367,7 @@ dependencies = [
  "chrono",
  "datafusion-common 55.1.0",
  "datafusion-expr-common 55.1.0",
+ "datafusion-proto-models",
  "hashbrown 0.17.1",
  "indexmap 2.14.2",
  "itertools 0.15.0",
@@ -3460,6 +3468,8 @@ dependencies = [
  "datafusion-functions-window-common 55.1.0",
  "datafusion-physical-expr 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
+ "datafusion-proto-common",
+ "datafusion-proto-models",
  "futures",
  "half",
  "hashbrown 0.17.1",
@@ -3471,6 +3481,54 @@ dependencies = [
  "pin-project-lite",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "datafusion-proto"
+version = "55.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f85dee73fa4bab473854d5715ab49b122f2236862291e3c5da582b44e0fd5f9"
+dependencies = [
+ "arrow 59.3.0",
+ "datafusion-catalog 55.1.0",
+ "datafusion-catalog-listing 55.1.0",
+ "datafusion-common 55.1.0",
+ "datafusion-datasource 55.1.0",
+ "datafusion-datasource-arrow 55.1.0",
+ "datafusion-datasource-csv 55.1.0",
+ "datafusion-datasource-json 55.1.0",
+ "datafusion-execution 55.1.0",
+ "datafusion-expr 55.1.0",
+ "datafusion-functions-table 55.1.0",
+ "datafusion-physical-expr 55.1.0",
+ "datafusion-physical-expr-common 55.1.0",
+ "datafusion-physical-plan 55.1.0",
+ "datafusion-proto-common",
+ "datafusion-proto-models",
+ "object_store",
+ "prost 0.14.4",
+]
+
+[[package]]
+name = "datafusion-proto-common"
+version = "55.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57901d70c724dab7cb604fea579f5324332244e3c400ff2d7c9b5fc065051437"
+dependencies = [
+ "arrow 59.3.0",
+ "datafusion-common 55.1.0",
+ "prost 0.14.4",
+]
+
+[[package]]
+name = "datafusion-proto-models"
+version = "55.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a574908455152a11abea49c7916cc8a504de946e5302c7e40bab632cbbcb9b2"
+dependencies = [
+ "datafusion-common 55.1.0",
+ "datafusion-proto-common",
+ "prost 0.14.4",
 ]
 
 [[package]]
@@ -3737,7 +3795,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3938,7 +3996,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5291,7 +5349,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6900,7 +6958,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7729,7 +7787,7 @@ checksum = "044b1fa4f259f4df9ad5078e587b208f5d288a25407575fcddb9face30c7c692"
 dependencies = [
  "rand 0.9.5",
  "socket2",
- "thiserror 1.0.69",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -7910,7 +7968,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03da047801ff44bb6a4d407d4860c05fd70bb81714e6b2f3812603d5b145b042"
 dependencies = [
  "heck",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "petgraph",
@@ -7942,7 +8000,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -8209,7 +8267,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8882,7 +8940,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8940,7 +8998,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9801,10 +9859,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9814,7 +9872,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11032,11 +11090,14 @@ dependencies = [
  "datafusion-physical-expr-adapter 55.1.0",
  "datafusion-physical-expr-common 55.1.0",
  "datafusion-physical-plan 55.1.0",
+ "datafusion-proto",
  "datafusion-pruning 55.1.0",
  "futures",
  "insta",
  "itertools 0.14.0",
  "object_store",
+ "prost 0.14.4",
+ "roaring",
  "rstest",
  "tempfile",
  "tokio",
@@ -12023,7 +12084,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

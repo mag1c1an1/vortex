@@ -198,13 +198,17 @@ pub struct VortexSource {
     layout_readers: Arc<DashMap<Path, Weak<dyn LayoutReader>>>,
     /// Shared full-file natural splits keyed by path.
     natural_splits: Arc<DashMap<Path, Arc<NaturalSplits>>>,
-    expression_convertor: Arc<dyn ExpressionConvertor>,
+    /// Custom expression convertor; `None` means [`DefaultExpressionConvertor`].
+    ///
+    /// Must stay optional so the wire codec can tell "default" apart from "a
+    /// convertor the worker has to know about".
+    expression_convertor: Option<Arc<dyn ExpressionConvertor>>,
     pub(crate) vortex_reader_factory: Option<Arc<dyn VortexReaderFactory>>,
     pub(crate) ordered: bool,
     vx_metrics_registry: Arc<dyn MetricsRegistry>,
     file_metadata_cache: Option<Arc<FileMetadataCache>>,
     /// Options controlling scan planning and execution behavior.
-    options: VortexTableOptions,
+    pub(crate) options: VortexTableOptions,
 }
 
 impl VortexSource {
@@ -220,7 +224,6 @@ impl VortexSource {
         let full_schema = table_schema.table_schema();
         let indices = (0..full_schema.fields().len()).collect::<Vec<_>>();
         let projection = ProjectionExprs::from_indices(&indices, full_schema);
-        let expression_convertor = Arc::new(DefaultExpressionConvertor::new(session.clone()));
 
         Self {
             session,
@@ -231,7 +234,7 @@ impl VortexSource {
             df_metrics: Default::default(),
             layout_readers: Arc::new(DashMap::default()),
             natural_splits: Arc::new(DashMap::default()),
-            expression_convertor,
+            expression_convertor: None,
             vortex_reader_factory: None,
             vx_metrics_registry: Arc::new(DefaultMetricsRegistry::default()),
             file_metadata_cache: None,
@@ -264,12 +267,32 @@ impl VortexSource {
     ///
     /// Override this when the default converter is insufficient for an engine
     /// integration or for a custom schema-adaptation strategy.
+    ///
+    /// Note that the default `VortexScanCodec` cannot carry a custom convertor
+    /// across the wire: serializing such a source for a distributed scan fails
+    /// at encode time unless the codec was built with the same convertor
+    /// instance via
+    /// [`crate::persistent::VortexScanCodec::with_expression_convertor`].
     pub fn with_expression_convertor(
         mut self,
         expr_convertor: Arc<dyn ExpressionConvertor>,
     ) -> Self {
-        self.expression_convertor = expr_convertor;
+        self.expression_convertor = Some(expr_convertor);
         self
+    }
+
+    /// The convertor in effect: the custom one if set, else the default.
+    pub(crate) fn effective_expression_convertor(&self) -> Arc<dyn ExpressionConvertor> {
+        self.expression_convertor
+            .clone()
+            .unwrap_or_else(|| Arc::new(DefaultExpressionConvertor::new(self.session.clone())))
+    }
+
+    /// The convertor configured via `with_expression_convertor`, if any; used
+    /// by the wire codec to reject encoding sources it cannot faithfully
+    /// rebuild on a worker.
+    pub(crate) fn custom_expression_convertor(&self) -> Option<&Arc<dyn ExpressionConvertor>> {
+        self.expression_convertor.as_ref()
     }
 
     /// Sets a custom factory for the underlying [`VortexReadAt`].
@@ -356,7 +379,7 @@ impl VortexSource {
             layout_readers: Arc::clone(&self.layout_readers),
             natural_splits: Arc::clone(&self.natural_splits),
             has_output_ordering: !base_config.output_ordering.is_empty() || self.ordered,
-            expression_convertor: Arc::clone(&self.expression_convertor),
+            expression_convertor: self.effective_expression_convertor(),
             file_metadata_cache: self.file_metadata_cache.clone(),
             projection_pushdown: self.options.projection_pushdown,
             scan_concurrency: self.options.scan_concurrency,
@@ -473,7 +496,7 @@ impl FileSource for VortexSource {
             .into_iter()
             .map(|expr| {
                 if self
-                    .expression_convertor
+                    .effective_expression_convertor()
                     .can_be_pushed_down(&expr, self.table_schema.file_schema())
                 {
                     PushedDownPredicate::supported(expr)

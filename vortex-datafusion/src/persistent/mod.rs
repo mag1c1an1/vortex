@@ -16,6 +16,8 @@
 //! - [`VortexSource`] for lower-level `FileScanConfig` construction.
 //! - [`VortexAccessPlan`] when external indexing or custom file selection needs
 //!   to restrict what a scan reads.
+//! - [`VortexScanCodec`] to serialize Vortex scans into distributed physical
+//!   plans.
 //! - [`metrics::VortexMetricsFinder`] to collect Vortex-specific scan metrics
 //!   from a planned query.
 //!
@@ -27,6 +29,8 @@ mod cache;
 mod format;
 pub mod metrics;
 mod opener;
+#[cfg(feature = "proto")]
+mod proto;
 pub mod reader;
 mod sink;
 mod source;
@@ -36,6 +40,8 @@ pub use access_plan::VortexAccessPlan;
 pub use format::VortexFormat;
 pub use format::VortexFormatFactory;
 pub use format::VortexTableOptions;
+#[cfg(feature = "proto")]
+pub use proto::VortexScanCodec;
 pub use sink::VortexSink;
 pub use source::VortexSource;
 
