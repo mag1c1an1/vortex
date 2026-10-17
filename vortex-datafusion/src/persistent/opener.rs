@@ -60,6 +60,7 @@ use crate::metrics::PARTITION_LABEL;
 use crate::metrics::PATH_LABEL;
 use crate::persistent::cache::CachedVortexMetadata;
 use crate::persistent::reader::VortexReaderFactory;
+use crate::persistent::retained::retain_batch;
 use crate::persistent::stream::PrunableStream;
 
 #[derive(Clone)]
@@ -438,6 +439,7 @@ impl FileOpener for VortexOpener {
                     )?;
                     Ok(RecordBatch::from(arrow.as_struct().clone()))
                 })
+                .with_memory_retention(retain_batch)
                 .into_stream()
                 .map_err(|e| exec_datafusion_err!("Failed to create Vortex stream: {e}"))?
                 .map_err(move |e: VortexError| {

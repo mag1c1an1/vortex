@@ -32,6 +32,7 @@ mod opener;
 #[cfg(feature = "proto")]
 mod proto;
 pub mod reader;
+mod retained;
 mod sink;
 mod source;
 mod stream;

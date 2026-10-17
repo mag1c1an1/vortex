@@ -9,7 +9,6 @@ use std::task::Poll;
 use std::task::ready;
 
 use futures::Stream;
-use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use itertools::Itertools;
@@ -40,6 +39,12 @@ use crate::LayoutReader;
 use crate::LayoutReaderRef;
 use crate::layouts::row_idx::RowIdx;
 use crate::layouts::row_idx::RowIdxLayoutReader;
+use crate::scan::memory::RetainFn;
+use crate::scan::memory::ScanMemoryBudget;
+use crate::scan::memory::ScanMemoryPermit;
+use crate::scan::memory::ScanMemorySessionExt;
+use crate::scan::memory::SizedTask;
+use crate::scan::memory::spawn_scan_tasks;
 use crate::scan::repeated_scan::RepeatedScan;
 use crate::scan::split_by::SplitBy;
 use crate::scan::splits::Splits;
@@ -76,6 +81,9 @@ pub struct ScanBuilder<A> {
     concurrency: usize,
     /// Function to apply to each [`ArrayRef`] within the spawned split tasks.
     map_fn: Arc<dyn Fn(ArrayRef) -> VortexResult<A> + Send + Sync>,
+    /// Attaches a split's memory permit to its output; see
+    /// [`with_memory_retention`](Self::with_memory_retention).
+    retain_fn: Option<RetainFn<A>>,
     metrics_registry: Option<Arc<dyn MetricsRegistry>>,
     /// Should we try to prune the file (using stats) on open.
     file_stats: Option<Arc<[StatsSet]>>,
@@ -104,6 +112,7 @@ impl ScanBuilder<ArrayRef> {
             // without too much impact on work-stealing.
             concurrency: 4,
             map_fn: Arc::new(Ok),
+            retain_fn: None,
             metrics_registry: None,
             file_stats: None,
             limit: None,
@@ -238,6 +247,23 @@ impl<A: 'static + Send> ScanBuilder<A> {
         self
     }
 
+    /// Ties each split's [`ScanMemoryPermit`] to the split's output.
+    ///
+    /// Only applies when the session has a scan memory budget
+    /// ([`ScanMemorySessionExt::with_scan_memory_budget`]). Without it, a split's reservation
+    /// ends when the stream hands the output to the consumer; with it, `retain_fn` receives the
+    /// permit on the spawned task and makes it live as long as the output (for example by
+    /// re-sizing it to the output's measured size and having the output's buffers own it), so
+    /// output the consumer still holds keeps counting against the budget. The function is
+    /// dropped by [`map`](Self::map), since it is specific to the output type.
+    pub fn with_memory_retention(
+        mut self,
+        retain_fn: impl Fn(A, ScanMemoryPermit) -> VortexResult<A> + Send + Sync + 'static,
+    ) -> Self {
+        self.retain_fn = Some(Arc::new(retain_fn));
+        self
+    }
+
     /// Add or clear the metrics registry used by scan execution.
     pub fn with_some_metrics_registry(mut self, metrics: Option<Arc<dyn MetricsRegistry>>) -> Self {
         self.metrics_registry = metrics;
@@ -294,6 +320,7 @@ impl<A: 'static + Send> ScanBuilder<A> {
             limit: self.limit,
             row_offset: self.row_offset,
             map_fn: Arc::new(move |a| old_map_fn(a).and_then(&map_fn)),
+            retain_fn: None,
         }
     }
 
@@ -397,12 +424,15 @@ enum LazyScanState<A: 'static + Send> {
     Error(Option<vortex_error::VortexError>),
 }
 
-type PreparedScanTasks<A> = Vec<BoxFuture<'static, VortexResult<Option<A>>>>;
+/// The scan's split tasks, with the estimated decoded bytes per row of their output.
+type PreparedScanTasks<A> = (Vec<SizedTask<A>>, usize);
 
 struct PreparingScan<A: 'static + Send> {
     ordered: bool,
     concurrency: usize,
     handle: Handle,
+    budget: Option<Arc<ScanMemoryBudget>>,
+    retain_fn: Option<RetainFn<A>>,
     task: Task<VortexResult<PreparedScanTasks<A>>>,
 }
 
@@ -427,36 +457,38 @@ impl<A: 'static + Send> Stream for LazyScanStream<A> {
         loop {
             match &mut self.state {
                 LazyScanState::Builder(builder) => {
-                    let builder = builder.take().vortex_expect("polled after completion");
+                    let mut builder = builder.take().vortex_expect("polled after completion");
                     let ordered = builder.ordered;
                     let num_workers = get_available_parallelism().unwrap_or(1);
                     let concurrency = builder.concurrency * num_workers;
                     let handle = builder.session.handle();
-                    let task = handle
-                        .spawn_cpu(move || builder.prepare().and_then(|scan| scan.execute(None)));
+                    let budget = builder.session.scan_memory_budget();
+                    let retain_fn = builder.retain_fn.take();
+                    let task = handle.spawn_cpu(move || {
+                        let scan = builder.prepare()?;
+                        Ok((scan.execute_sized(None)?, scan.decoded_row_bytes()))
+                    });
                     self.state = LazyScanState::Preparing(PreparingScan {
                         ordered,
                         concurrency,
                         handle,
+                        budget,
+                        retain_fn,
                         task,
                     });
                 }
                 LazyScanState::Preparing(preparing) => {
                     match ready!(Pin::new(&mut preparing.task).poll(cx)) {
-                        Ok(tasks) => {
-                            let ordered = preparing.ordered;
-                            let concurrency = preparing.concurrency;
-                            let handle = preparing.handle.clone();
-                            let stream =
-                                futures::stream::iter(tasks).map(move |task| handle.spawn(task));
-                            let stream = if ordered {
-                                stream.buffered(concurrency).boxed()
-                            } else {
-                                stream.buffer_unordered(concurrency).boxed()
-                            };
-                            let stream = stream
-                                .filter_map(|chunk| async move { chunk.transpose() })
-                                .boxed();
+                        Ok((tasks, row_bytes)) => {
+                            let stream = spawn_scan_tasks(
+                                tasks,
+                                preparing.handle.clone(),
+                                preparing.ordered,
+                                preparing.concurrency,
+                                preparing.budget.take(),
+                                row_bytes,
+                                preparing.retain_fn.take(),
+                            );
                             self.state = LazyScanState::Stream(stream);
                         }
                         Err(err) => self.state = LazyScanState::Error(Some(err)),
@@ -507,6 +539,7 @@ mod test {
     use futures::Stream;
     use futures::task::noop_waker_ref;
     use parking_lot::Mutex;
+    use vortex_array::ArrayRef;
     use vortex_array::IntoArray;
     use vortex_array::MaskFuture;
     use vortex_array::VortexSessionExecute;
@@ -537,6 +570,9 @@ mod test {
     use crate::LayoutReader;
     use crate::RowSplits;
     use crate::SplitRange;
+    use crate::scan::memory::ScanMemoryBudget;
+    use crate::scan::memory::ScanMemoryPermit;
+    use crate::scan::memory::ScanMemorySessionExt;
     use crate::scan::test::SCAN_SESSION;
     use crate::scan::test::session_with_handle;
 
@@ -1008,6 +1044,206 @@ mod test {
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(values.as_ref(), [1, 2]);
 
+        Ok(())
+    }
+
+    /// Rows `0..row_count` of an `i32` column in splits of `split_rows`, counting the splits
+    /// whose projection is polled, i.e. that read and decode their data.
+    #[derive(Debug)]
+    struct DecodeCountingLayoutReader {
+        name: Arc<str>,
+        dtype: DType,
+        row_count: u64,
+        split_rows: u64,
+        decoded: Arc<AtomicUsize>,
+    }
+
+    impl DecodeCountingLayoutReader {
+        fn new(row_count: u64, split_rows: u64, decoded: Arc<AtomicUsize>) -> Self {
+            Self {
+                name: Arc::from("decode-counting"),
+                dtype: DType::Primitive(PType::I32, Nullability::NonNullable),
+                row_count,
+                split_rows,
+                decoded,
+            }
+        }
+    }
+
+    impl LayoutReader for DecodeCountingLayoutReader {
+        fn name(&self) -> &Arc<str> {
+            &self.name
+        }
+
+        fn dtype(&self) -> &DType {
+            &self.dtype
+        }
+
+        fn row_count(&self) -> u64 {
+            self.row_count
+        }
+
+        fn register_splits(
+            &self,
+            _field_mask: &[FieldMask],
+            split_range: &SplitRange,
+            splits: &mut RowSplits,
+        ) -> VortexResult<()> {
+            let range = split_range.row_range();
+            let mut end = range.start + self.split_rows;
+            while end < range.end {
+                splits.push(split_range.row_offset() + end);
+                end += self.split_rows;
+            }
+            splits.push(split_range.row_offset() + range.end);
+            Ok(())
+        }
+
+        fn pruning_evaluation(
+            &self,
+            _row_range: &Range<u64>,
+            _expr: &BoundExpression,
+            mask: Mask,
+        ) -> VortexResult<MaskFuture> {
+            Ok(MaskFuture::ready(mask))
+        }
+
+        fn filter_evaluation(
+            &self,
+            _row_range: &Range<u64>,
+            _expr: &BoundExpression,
+            mask: MaskFuture,
+        ) -> VortexResult<MaskFuture> {
+            Ok(mask)
+        }
+
+        fn projection_evaluation(
+            &self,
+            row_range: &Range<u64>,
+            _expr: &BoundExpression,
+            _mask: MaskFuture,
+        ) -> VortexResult<ArrayFuture> {
+            let values = (row_range.start..row_range.end)
+                .map(|v| i32::try_from(v).map_err(|_| vortex_err!("row must fit in i32")))
+                .collect::<VortexResult<Vec<i32>>>()?;
+            let decoded = Arc::clone(&self.decoded);
+            Ok(Box::pin(async move {
+                decoded.fetch_add(1, Ordering::SeqCst);
+                Ok(PrimitiveArray::from_iter(values).into_array())
+            }))
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    const SPLITS: usize = 64;
+    const SPLIT_ROWS: u64 = 1_000;
+    /// The estimated decoded size of one split: `SPLIT_ROWS` `i32` values.
+    const SPLIT_BYTES: usize = 4_000;
+    const ROWS: u64 = SPLITS as u64 * SPLIT_ROWS;
+
+    /// The outcome of a scan whose consumer holds every output until the scan ends.
+    struct HoldingScan {
+        /// The most splits decoded beyond those the consumer had taken, at any output.
+        max_ahead: usize,
+        /// The bytes reserved from the budget while the consumer held everything.
+        reserved_while_held: Option<usize>,
+        values: Vec<i32>,
+    }
+
+    fn run_holding_scan(
+        budget: Option<Arc<ScanMemoryBudget>>,
+        retain: bool,
+    ) -> VortexResult<HoldingScan> {
+        let mut ctx = array_session().create_execution_ctx();
+        let decoded = Arc::new(AtomicUsize::new(0));
+        let reader = Arc::new(DecodeCountingLayoutReader::new(
+            ROWS,
+            SPLIT_ROWS,
+            Arc::clone(&decoded),
+        ));
+        let runtime = SingleThreadRuntime::default();
+        let mut session = session_with_handle(runtime.handle());
+        if let Some(budget) = &budget {
+            session = session.with_scan_memory_budget(Arc::clone(budget));
+        }
+
+        let mut builder = ScanBuilder::new(session, reader)
+            .with_ordered(true)
+            .map(|array| Ok((array, None)));
+        if retain {
+            builder = builder.with_memory_retention(|(array, _), permit| Ok((array, Some(permit))));
+        }
+
+        let mut held: Vec<(ArrayRef, Option<ScanMemoryPermit>)> = Vec::new();
+        let mut max_ahead = 0;
+        for output in runtime.block_on_stream(builder.into_stream()?) {
+            let (array, permit) = output?;
+            assert_eq!(permit.is_some(), retain && budget.is_some());
+            held.push((array, permit));
+            max_ahead = max_ahead.max(decoded.load(Ordering::SeqCst) - held.len());
+        }
+        let reserved_while_held = budget.as_ref().map(|budget| budget.reserved());
+
+        let mut values = Vec::new();
+        for (array, _permit) in &held {
+            let prim = array.clone().execute::<PrimitiveArray>(&mut ctx)?;
+            values.extend(prim.into_buffer::<i32>().iter().copied());
+        }
+        drop(held);
+        if let Some(budget) = &budget {
+            assert_eq!(budget.reserved(), 0, "every permit is released");
+        }
+        Ok(HoldingScan {
+            max_ahead,
+            reserved_while_held,
+            values,
+        })
+    }
+
+    fn all_rows() -> Vec<i32> {
+        (0..ROWS)
+            .map(|row| i32::try_from(row).unwrap_or(i32::MAX))
+            .collect()
+    }
+
+    #[test]
+    fn a_budget_bounds_decoding_ahead_of_the_consumer() -> VortexResult<()> {
+        let unbudgeted = run_holding_scan(None, false)?;
+        assert!(
+            unbudgeted.max_ahead > 2,
+            "without a budget the scan decodes {} splits ahead",
+            unbudgeted.max_ahead
+        );
+        assert_eq!(unbudgeted.values, all_rows());
+
+        // Two splits' worth of budget: at most two splits decoded and not yet taken.
+        let budgeted = run_holding_scan(Some(ScanMemoryBudget::new(2 * SPLIT_BYTES)), false)?;
+        assert!(
+            budgeted.max_ahead <= 2,
+            "{} splits decoded ahead",
+            budgeted.max_ahead
+        );
+        // Unretained permits end at hand-off, so held output costs nothing.
+        assert_eq!(budgeted.reserved_while_held, Some(0));
+        assert_eq!(budgeted.values, all_rows());
+        Ok(())
+    }
+
+    #[test]
+    fn retained_output_holds_the_budget_and_the_scan_still_completes() -> VortexResult<()> {
+        // The consumer holds far more than the budget, yet the scan never stalls itself: with
+        // the budget exhausted it decodes one split at a time, as each previous one is taken.
+        let scan = run_holding_scan(Some(ScanMemoryBudget::new(2 * SPLIT_BYTES)), true)?;
+        assert!(
+            scan.max_ahead <= 1,
+            "{} splits decoded ahead",
+            scan.max_ahead
+        );
+        assert_eq!(scan.reserved_while_held, Some(SPLITS * SPLIT_BYTES));
+        assert_eq!(scan.values, all_rows());
         Ok(())
     }
 }

@@ -27,6 +27,10 @@ use vortex_utils::parallelism::get_available_parallelism;
 
 use crate::LayoutReaderRef;
 use crate::scan::filter::FilterExpr;
+use crate::scan::memory::ScanMemorySessionExt;
+use crate::scan::memory::SizedTask;
+use crate::scan::memory::decoded_row_bytes;
+use crate::scan::memory::spawn_scan_tasks;
 use crate::scan::splits::Splits;
 use crate::scan::tasks::TaskContext;
 use crate::scan::tasks::split_exec;
@@ -123,6 +127,18 @@ impl<A: 'static + Send> RepeatedScan<A> {
         &self,
         row_range: Option<Range<u64>>,
     ) -> VortexResult<Vec<BoxFuture<'static, VortexResult<Option<A>>>>> {
+        Ok(self
+            .execute_sized(row_range)?
+            .into_iter()
+            .map(|task| task.future)
+            .collect())
+    }
+
+    /// [`execute`](Self::execute), with the number of rows each task may produce.
+    pub(crate) fn execute_sized(
+        &self,
+        row_range: Option<Range<u64>>,
+    ) -> VortexResult<Vec<SizedTask<A>>> {
         let selection_range: Option<Range<u64>> = match &self.selection {
             Selection::IncludeByIndex(buf) if !buf.is_empty() => {
                 Some(buf[0]..buf[buf.len() - 1] + 1)
@@ -186,7 +202,10 @@ impl<A: 'static + Send> RepeatedScan<A> {
                 continue;
             }
 
-            tasks.push(split_exec(Arc::clone(&ctx), row_mask, limit.as_mut())?);
+            let selected = row_mask.mask().true_count() as u64;
+            let rows = limit.map_or(selected, |l| selected.min(l));
+            let future = split_exec(Arc::clone(&ctx), row_mask, limit.as_mut())?;
+            tasks.push(SizedTask { future, rows });
             if limit.is_some_and(|l| l == 0) {
                 break;
             }
@@ -199,21 +218,21 @@ impl<A: 'static + Send> RepeatedScan<A> {
         &self,
         row_range: Option<Range<u64>>,
     ) -> VortexResult<impl Stream<Item = VortexResult<A>> + Send + 'static + use<A>> {
-        use futures::StreamExt;
         let num_workers = get_available_parallelism().unwrap_or(1);
-        let concurrency = self.concurrency * num_workers;
-        let handle = self.session.handle();
+        Ok(spawn_scan_tasks(
+            self.execute_sized(row_range)?,
+            self.session.handle(),
+            self.ordered,
+            self.concurrency * num_workers,
+            self.session.scan_memory_budget(),
+            self.decoded_row_bytes(),
+            None,
+        ))
+    }
 
-        let stream =
-            futures::stream::iter(self.execute(row_range)?).map(move |task| handle.spawn(task));
-
-        let stream = if self.ordered {
-            stream.buffered(concurrency).boxed()
-        } else {
-            stream.buffer_unordered(concurrency).boxed()
-        };
-
-        Ok(stream.filter_map(|chunk| async move { chunk.transpose() }))
+    /// Estimated decoded bytes per row of this scan's projected arrays.
+    pub(crate) fn decoded_row_bytes(&self) -> usize {
+        decoded_row_bytes(&self.dtype)
     }
 }
 
